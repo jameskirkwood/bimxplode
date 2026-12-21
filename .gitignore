@@ -3,6 +3,7 @@ __pycache__
 *.d
 *.egg-info
 *.so
+*.pyd
 /.vscode
 /build
 /dist

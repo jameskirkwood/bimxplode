@@ -29,7 +29,27 @@ bxpk -x new.bimx -l # list members of a BXPK archive
 zres -x model2.bimx # extract a ZRES archive
 bxpk -h # for complete `bxpk` usage documentation
 zres -h # for complete `zres` usage documentation
+sda2gltf model.bimx model.gltf
 ```
+
+## SDA to glTF
+
+```sh
+sda2gltf model.sda model.glb
+sda2gltf model.bimx model.gltf --edges
+```
+
+For direct execution from a source checkout, build the native QuickLZ extension first:
+
+```sh
+python setup.py build_ext --inplace
+python src/bimxplode/sda2gltf.py model.bimx model.gltf
+```
+
+The converter accepts an SDA file with `ADS.` header fields `(1, 1)` or a BXPK BIMx containing one such SDA member. It exports shared meshes, instance transforms, normals, UVs, and material groups. Use `--edges` to include wire edges. Both output formats keep the binary data in a single file.
+
+Materials use approximate base colors. Texture references and raw shading parameters are stored in glTF `extras`. Texture images, material transparency, and BIM metadata are outside the current export.
+
 
 # Encodings
 
@@ -43,7 +63,7 @@ Some BIMx models begin with a four-byte magic string `BIMx`, however these were 
 
 This is a flat uncompressed archive format.
 
-BXPK format models were observed to contain various PNG images, XML documents, other BXPK and ZRES archives, and a file with the extension `.sda` whose format is yet to be investigated.
+BXPK format models were observed to contain various PNG images, XML documents, other BXPK and ZRES archives, and `.sda` geometry members documented in the [SDA format specification](docs/sda-format.md).
 
 A 16-byte header (or trailer) is written at the end of the file. The layout of the header is as follows.
 
@@ -110,7 +130,7 @@ TODO (see [ofs.py](src/bimxplode/codec/ofs.py))
 
 ## 📄 SDA
 
-TODO (see [sda.py](docs/sda.py))
+[SDA format specification](docs/sda-format.md) covers the directory, blocked geometry, vertex and index buffers, instances, materials, and texture records.
 
 # Legal
 
