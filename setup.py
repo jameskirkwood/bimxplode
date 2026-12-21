@@ -68,6 +68,7 @@ setup(
     'console_scripts': [
       'bxpk=bimxplode.main:bxpk_main',
       'zres=bimxplode.main:zres_main',
+      'sda2gltf=bimxplode.sda2gltf:main',
     ],
   },
 )
