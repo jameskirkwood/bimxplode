@@ -29,6 +29,7 @@ bxpk -x new.bimx -l # list members of a BXPK archive
 zres -x model2.bimx # extract a ZRES archive
 bxpk -h # for complete `bxpk` usage documentation
 zres -h # for complete `zres` usage documentation
+sda2gltf model.bimx model.gltf
 ```
 
 ## SDA to glTF
@@ -36,6 +37,13 @@ zres -h # for complete `zres` usage documentation
 ```sh
 sda2gltf model.sda model.glb
 sda2gltf model.bimx model.gltf --edges
+```
+
+For direct execution from a source checkout, build the native QuickLZ extension first:
+
+```sh
+python setup.py build_ext --inplace
+python src/bimxplode/sda2gltf.py model.bimx model.gltf
 ```
 
 The converter accepts an SDA file with `ADS.` header fields `(1, 1)` or a BXPK BIMx containing one such SDA member. It exports shared meshes, instance transforms, normals, UVs, and material groups. Use `--edges` to include wire edges. Both output formats keep the binary data in a single file.

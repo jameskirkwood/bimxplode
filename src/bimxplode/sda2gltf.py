@@ -11,7 +11,11 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-from .codec import bxpk, sda
+# Direct execution from a source checkout does not set a package context.
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bimxplode.codec import bxpk, sda
 
 
 class Gltf:

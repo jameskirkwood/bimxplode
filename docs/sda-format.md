@@ -2,6 +2,24 @@
 
 This is a reverse-engineered specification for the BIMx SDA variant with header field pair `(1, 1)`. It describes the stream directory, mesh and instance tables, material assignments, and texture container. Fields marked unknown or provisional need additional format evidence. Other SDA variants may use different layouts.
 
+## Reading the format
+
+The SDA combines a directory, binary geometry, and rendering data. Start at the directory, follow its references to the streams, decode the geometry, and place each mesh in the world using its instances.
+
+```mermaid
+flowchart LR
+    A["SDA header"] --> B["Directory"]
+    B --> C["Stream descriptions"]
+    B --> D["Prototypes and instances"]
+    B --> E["Materials and textures"]
+    C --> F["Decoded vertex and index buffers"]
+    D --> F
+    D --> E
+    F --> G["Scene geometry"]
+    D --> G
+    E --> G
+```
+
 ## 1. Binary conventions
 
 - Integers and IEEE 754 floats are little-endian. Records are packed without implicit alignment.
@@ -23,6 +41,26 @@ An SDA can be read directly or extracted from a BIMx BXPK archive. The BXPK trai
 
 Data streams lie between the 16-byte header and the directory. Read the directory before seeking into the payload.
 
+The file stores the directory after the payload. This diagram shows a possible arrangement with a raw texture stream and a blocked geometry stream. Stream order and lengths are determined by the directory.
+
+```mermaid
+flowchart TB
+    subgraph File["SDA file — increasing byte offsets"]
+        direction TB
+        H["Header · 16 bytes<br/>magic | 1 | 1 | directoryOffset"]
+        T["Raw texture stream"]
+        G["Blocked geometry stream"]
+        D["Directory"]
+        H --- T --- G --- D
+    end
+    H -. "directoryOffset (absolute)" .-> D
+    D -. "raw stream offset and length" .-> T
+    D -. "blocked stream offset and length" .-> G
+```
+
+The solid lines indicate consecutive regions in this illustrative layout. The dashed arrows indicate stored offsets or explicit references.
+
+
 ## 3. Stream directory
 
 At the directory offset, read a `u64` stream count. Each entry starts with `id[16]` followed by a `u8` kind. The following stream kinds are documented.
@@ -41,11 +79,44 @@ The four tables after the stream descriptors are in this order.
 3. `u64 materialCount` and 94-byte material records.
 4. An eight-byte zero-valued tail after the materials. Its meaning is unverified.
 
-An unrecognized stream kind or codec should produce an unsupported-format error in the first converter implementation.
+The directory is a sequence of counted tables. Read each table's count before reading its records and advancing to the next table.
+
+```mermaid
+flowchart TB
+    D["directoryOffset"]
+    S["u64 streamCount<br/>stream descriptors"]
+    P["u64 prototypeCount<br/>variable-size prototypes"]
+    T["u64 textureCount<br/>70-byte texture records"]
+    M["u64 materialCount<br/>94-byte material records"]
+    Z["8-byte tail"]
+    D --> S --> P --> T --> M --> Z
+```
+
+An unrecognized stream kind or codec should produce an unsupported-format error.
 
 ### 3.1 QuickLZ blocks
 
 Codec 2 uses independent QuickLZ level-3 blocks. A stream may contain compressed and stored blocks. Use the directory's decoded block size as the maximum block output length. The final block may decode to fewer bytes.
+
+The block size table describes the length of each stored block. It allows blocks to be located independently. Geometry is addressed in the concatenated decoded bytes, even when a mesh straddles a block boundary.
+
+```mermaid
+flowchart TB
+    subgraph Stored["Stored geometry stream"]
+        direction LR
+        B0["Block 0<br/>QuickLZ header + payload"] --- B1["Block 1<br/>QuickLZ header + payload"] --- B2["Block 2<br/>QuickLZ header + payload"]
+    end
+    B0 --> R0["Decoded block 0"]
+    B1 --> R1["Decoded block 1"]
+    B2 --> R2["Decoded block 2"]
+    subgraph Decoded["Concatenated geometry stream"]
+        direction LR
+        R0 --- R1 --- R2
+    end
+    M["Mesh byte offset and counts"] --> R0
+    M --> R1
+```
+
 
 The first byte is the QuickLZ flags byte. Bit 0 marks a compressed payload. Bit 1 selects a 9-byte header in place of the 3-byte header. Bits 2–3 encode level 3. The next two fields are stored size including the header and decoded size. They are `u32` with the long header or `u8` with the short header. Observed flag bytes are `0x4f` for compressed and `0x4e` for stored.
 
@@ -64,6 +135,23 @@ Overlapping copies repeat bytes as they are written. Stop at the block's declare
 ## 4. Prototypes and instances
 
 A prototype owns geometry. Each instance refers to its parent prototype implicitly by being listed inside it.
+
+Think of a prototype as a reusable object, such as a chair. Two instances can refer to the same prototype geometry while giving it different positions and rotations. The example uses fictional objects and identifiers.
+
+```mermaid
+flowchart LR
+    P["Chair prototype"]
+    P --> M["Mesh section"]
+    M --> V["Vertex and index data"]
+    M --> A["Material ranges"]
+    P --> I1["Instance A<br/>translation (0, 0, 0)"]
+    P --> I2["Instance B<br/>translation (2, 0, 0)<br/>rotation Z = 90°"]
+    I1 --> O1["Chair at position A"]
+    I2 --> O2["Chair at position B"]
+    V -. "same mesh" .-> O1
+    V -. "same mesh" .-> O2
+```
+
 
 | Prototype offset | Type | Field |
 |---|---|---|
@@ -94,6 +182,25 @@ After the material ranges comes this fixed 53-byte mesh descriptor. Its offsets 
 | 45 | `u64` | Byte offset in the decoded geometry stream |
 
 The layout byte `0x10` identifies the observed layout, whose vertex stride is 20 bytes.
+
+A mesh descriptor joins two kinds of information. Its material ranges select consecutive triangles while its stream ID and offset locate the binary data.
+
+```mermaid
+flowchart LR
+    MS["Mesh section"]
+    MS --> R["Material ranges"]
+    R --> MR["Material record ID"]
+    MS --> D["Mesh descriptor"]
+    D --> SI["Geometry stream ID"]
+    D --> BO["Decoded byte offset"]
+    SI --> GS["Decoded geometry stream"]
+    BO --> GS
+    GS --> V["Vertices"]
+    GS --> T["Triangle indices"]
+    GS --> E["Edge indices"]
+    R -. "firstTriangle × 3" .-> T
+```
+
 
 ### 4.2 Instance record
 
@@ -131,6 +238,27 @@ Triangle indices are triples of little-endian `u16`. Edge indices are pairs of l
 Decode normals with `normalize(2 * normalBytes / 255 - 1)`. Source winding generally agrees with the stored normals. UVs can lie outside [0, 1], consistent with tiling. Texture V origin and the exact rotation/pivot rule still need an image comparison.
 
 For a synthetic mesh with 24 vertices, 12 triangles, and 12 edge segments, the arrays begin at relative offsets 0, 480, and 552. The mesh occupies 600 bytes. A material range covering triangles 2 through 9 inclusive starts at scalar index 6 and contains 24 indices.
+
+```mermaid
+flowchart LR
+    subgraph Batch["Synthetic mesh buffer · 600 bytes"]
+        direction LR
+        V["0–479<br/>24 vertices × 20 bytes"] --- T["480–551<br/>12 triangles × 6 bytes"] --- E["552–599<br/>12 edges × 4 bytes"]
+    end
+    T -. "three u16 indices per triangle" .-> V
+    E -. "two u16 indices per edge" .-> V
+```
+
+The vertex itself is a tightly packed 20-byte record. All offsets below are relative to the beginning of that vertex.
+
+```mermaid
+flowchart LR
+    subgraph Vertex["One vertex · 20 bytes"]
+        direction LR
+        X["0–3<br/>X · f32"] --- Y["4–7<br/>Y · f32"] --- Z["8–11<br/>Z · f32"] --- N["12–14<br/>Normal XYZ · 3 × u8"] --- P["15<br/>u8"] --- U["16–17<br/>U · f16"] --- W["18–19<br/>V · f16"]
+    end
+```
+
 
 ## 6. Materials and textures
 
@@ -183,6 +311,19 @@ Immediately after the body header, read the 23-byte mip records. The full chain 
 | 13 | `u32` | Mip byte offset relative to texture body |
 | 17 | `u32` | Mip byte length |
 | 21 | `u16` | Unknown per-mip field |
+
+A texture record selects a body in the raw stream. Each mip record locates a separate resolution of that texture within the body.
+
+```mermaid
+flowchart LR
+    M["Material record"] --> T["Texture ID and record"]
+    T --> S["Raw stream ID + body offset"]
+    S --> H["Body header · 77 bytes"]
+    H --> MI["Mip directory · 23 bytes per record"]
+    MI --> L0["Level 0 · base resolution"]
+    MI --> L1["Level 1 · half resolution"]
+    MI --> LN["Final level · 1 × 1"]
+```
 
 Block dimensions are `ceil(width/4)` by `ceil(height/4)`, with 16 bytes per block. This establishes the texture container and block boundaries. It does not uniquely identify a pixel codec. Trial decodes using BC3 and BC7 did not produce coherent texture images. A converter can export approximation colors while the correct block codec is confirmed.
 
